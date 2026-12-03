@@ -27,18 +27,21 @@ fastapi dev main.py
 ```
 Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 
-## Current Features
+## Current Endpoints
 - `GET /` — Health check endpoint
+- `POST /tasks` — Create a new task (`201 Created`, validated via `TaskCreate`)
 - `GET /tasks` — List tasks with typed query parameters (`skip`, `limit`, `completed`)
 - `GET /tasks/{task_id}` — Retrieve a single task with automatic integer path validation (`422` on invalid types)
-- **Pydantic Schemas:** Strict `TaskCreate` / `TaskUpdate` input validation and `TaskResponse` output filtering (`response_model`) to prevent excessive data exposure
+- `PUT` / `PATCH /tasks/{task_id}` — Update an existing task using `TaskUpdate` and `.model_dump(exclude_unset=True)`
+- `DELETE /tasks/{task_id}` — Delete a task by ID
 
 ## Roadmap & Progress
 - [x] **Day 1:** Repository initialized
 - [x] **Day 2:** Configured `.venv`, `.gitignore`, and Git feature-branch workflow
 - [x] **Day 3:** Built initial FastAPI skeleton (`main.py`), path/query parameter validation, and `requirements.txt`
 - [x] **Day 4:** Added strict Pydantic request/response schemas (`TaskCreate`, `TaskUpdate`, `TaskResponse`)
-- [ ] **Week 1 (Days 5–7):** In-memory CRUD endpoints, custom `HTTPException` error handling, and folder refactor (`routers/`, `schemas/`)
+- [x] **Day 5:** Implemented full in-memory CRUD endpoints (`GET`, `POST`, `PUT`/`PATCH`, `DELETE`) and tested via `curl` & Burp Suite
+- [ ] **Week 1 (Days 6–7):** Custom `HTTPException` error handling and modular folder refactor (`routers/`, `schemas/`)
 - [ ] **Week 2:** SQLite/SQLAlchemy integration, SQLi lab testing, and `pytest` suite
 - [ ] **Week 3:** JWT authentication, RBAC/IDOR protection, and Dockerization
 - [ ] **Week 4:** Security headers, rate limiting, and GitHub Actions SAST CI
