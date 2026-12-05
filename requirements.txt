@@ -1,0 +1,4 @@
+fastapi==0.165.1
+fastapi-cli==0.0.34
+pydantic==2.14.4
+uvicorn[standard]==0.55.0
