@@ -4,8 +4,8 @@ A security-hardened REST API for task management built with Python and FastAPI a
 
 ## Tech Stack & Planned Security Controls
 - **Backend:** Python 3.11+ & FastAPI with modular `APIRouter` structure and strict Pydantic validation (`BaseModel`, `Field`, `response_model`)
+- **Database:** SQLite + SQLAlchemy ORM (parameterized queries to prevent SQLi)
 - **Error Handling:** Custom `HTTPException` (`404`) and global `500` exception handler with server-side logging to prevent stack-trace leaks
-- **Database:** SQLAlchemy ORM (parameterized queries to prevent SQLi)
 - **Authentication & Authorization:** Argon2/bcrypt password hashing, JWT tokens, and object-level ownership checks (IDOR/BOLA prevention)
 - **Hardening:** Strict CORS, security headers, login rate limiting, and non-root Docker containerization
 - **CI/CD:** Automated `pytest` suite and SAST scanning via GitHub Actions
@@ -16,6 +16,10 @@ secure-task-api/
 ├── app/
 │   ├── __init__.py
 │   ├── main.py          # App entry point, global error handler, router registration
+│   ├── database.py      # SQLite engine, SessionLocal, and get_db() dependency
+│   ├── models/
+│   │   ├── __init__.py
+│   │   └── task.py      # SQLAlchemy Task ORM model
 │   ├── routers/
 │   │   ├── __init__.py
 │   │   └── tasks.py     # Task CRUD endpoints
@@ -46,8 +50,8 @@ Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 
 ## Current Endpoints & Security Features
 - `GET /` — Health check endpoint
-- `POST /tasks` — Create a new task (`201 Created`, validated via `TaskCreate`)
-- `GET /tasks` — List tasks with typed query parameters (`skip`, `limit`, `completed`)
+- `POST /tasks` — Create a new task in SQLite (`201 Created`, validated via `TaskCreate`)
+- `GET /tasks` — List tasks from SQLite with typed query parameters (`skip`, `limit`, `completed`)
 - `GET /tasks/{task_id}` — Retrieve a single task (`422` on invalid types, `404` when not found)
 - `PUT` / `PATCH /tasks/{task_id}` — Update an existing task using `TaskUpdate` and `.model_dump(exclude_unset=True)`
 - `DELETE /tasks/{task_id}` — Delete a task by ID (`404` when not found)
@@ -55,6 +59,7 @@ Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 
 ## Roadmap & Progress
 - [x] **Week 1 (Days 1–7):** Repo & `.venv` setup, Pydantic schemas, in-memory CRUD, custom `HTTPException` & global `500` handler, and modular `app/` refactor (`routers/`, `schemas/`)
-- [ ] **Week 2 (Days 8–14):** SQLite/SQLAlchemy integration, SQLi lab testing, and `pytest` suite
+- [x] **Day 8:** Integrated SQLite + SQLAlchemy (`database.py`, `models/task.py`) and migrated `POST`/`GET` routes to persistent storage
+- [ ] **Week 2 (Days 9–14):** Full SQLAlchemy CRUD migration, SQLi lab testing, and `pytest` suite
 - [ ] **Week 3 (Days 15–21):** JWT authentication, RBAC/IDOR protection, and Dockerization
 - [ ] **Week 4 (Days 22–28):** Security headers, rate limiting, and GitHub Actions SAST CI
