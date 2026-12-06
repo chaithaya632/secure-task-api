@@ -1,21 +1,18 @@
 """Task CRUD API router."""
 
-from typing import Any
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
 
-from fastapi import APIRouter, HTTPException, Query, status
-
+from app.database import get_db
+from app.models.task import Task
 from app.schemas.task import TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
-# In-memory store for Week 1 before database persistence is introduced.
-fake_tasks_db: dict[int, dict[str, Any]] = {}
-next_task_id: int = 1
 
-
-def _get_task_or_404(task_id: int) -> dict[str, Any]:
+def _get_task_or_404(db: Session, task_id: int) -> Task:
     """Return a task by ID or raise HTTP 404 if not found."""
-    task = fake_tasks_db.get(task_id)
+    task = db.query(Task).filter(Task.id == task_id).first()
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -25,17 +22,13 @@ def _get_task_or_404(task_id: int) -> dict[str, Any]:
 
 
 @router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
-def create_task(task: TaskCreate) -> dict[str, Any]:
+def create_task(task: TaskCreate, db: Session = Depends(get_db)) -> Task:
     """Create a new task and return its public representation."""
-    global next_task_id
-    new_task: dict[str, Any] = {
-        "id": next_task_id,
-        **task.model_dump(),
-        "internal_note": "do-not-expose",  # Filtered out from client responses by TaskResponse
-    }
-    fake_tasks_db[next_task_id] = new_task
-    next_task_id += 1
-    return new_task
+    db_task = Task(**task.model_dump())
+    db.add(db_task)
+    db.commit()
+    db.refresh(db_task)
+    return db_task
 
 
 @router.get("", response_model=list[TaskResponse])
@@ -43,25 +36,30 @@ def list_tasks(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=10, ge=1, le=100),
     completed: bool | None = None,
-) -> list[dict[str, Any]]:
+    db: Session = Depends(get_db),
+) -> list[Task]:
     """List tasks with optional completion filter and bounded pagination."""
-    tasks = list(fake_tasks_db.values())
+    query = db.query(Task)
     if completed is not None:
-        tasks = [task for task in tasks if task["completed"] == completed]
-    return tasks[skip : skip + limit]
+        query = query.filter(Task.completed == completed)
+    return query.order_by(Task.id).offset(skip).limit(limit).all()
 
 
 @router.get("/{task_id}", response_model=TaskResponse)
-def get_task(task_id: int) -> dict[str, Any]:
+def get_task(task_id: int, db: Session = Depends(get_db)) -> Task:
     """Retrieve a single task by ID."""
-    return _get_task_or_404(task_id)
+    return _get_task_or_404(db, task_id)
 
 
 @router.put("/{task_id}", response_model=TaskResponse)
 @router.patch("/{task_id}", response_model=TaskResponse)
-def update_task(task_id: int, task_update: TaskUpdate) -> dict[str, Any]:
+def update_task(
+    task_id: int,
+    task_update: TaskUpdate,
+    db: Session = Depends(get_db),
+) -> Task:
     """Update an existing task with the fields provided in the payload."""
-    task = _get_task_or_404(task_id)
+    task = _get_task_or_404(db, task_id)
     update_data = task_update.model_dump(exclude_unset=True)
     if ("title" in update_data and update_data["title"] is None) or (
         "completed" in update_data and update_data["completed"] is None
@@ -70,12 +68,16 @@ def update_task(task_id: int, task_update: TaskUpdate) -> dict[str, Any]:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Fields 'title' and 'completed' cannot be null",
         )
-    task.update(update_data)
+    for field, value in update_data.items():
+        setattr(task, field, value)
+    db.commit()
+    db.refresh(task)
     return task
 
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_task(task_id: int) -> None:
+def delete_task(task_id: int, db: Session = Depends(get_db)) -> None:
     """Delete an existing task by ID."""
-    _get_task_or_404(task_id)
-    del fake_tasks_db[task_id]
+    task = _get_task_or_404(db, task_id)
+    db.delete(task)
+    db.commit()

@@ -5,6 +5,8 @@ import logging
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
+import app.models.task  # noqa: F401
+from app.database import Base, engine
 from app.routers import tasks
 
 logging.basicConfig(
@@ -12,6 +14,8 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Secure Task API")
 

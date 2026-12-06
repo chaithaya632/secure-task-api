@@ -15,3 +15,8 @@ __pycache__/
 
 # OS noise
 .DS_Store
+
+# SQLite databases
+*.db
+*.sqlite3
+
