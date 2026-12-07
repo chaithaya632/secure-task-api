@@ -22,7 +22,7 @@ secure-task-api/
 │   │   └── task.py      # SQLAlchemy Task ORM model
 │   ├── routers/
 │   │   ├── __init__.py
-│   │   └── tasks.py     # Task CRUD endpoints
+│   │   └── tasks.py     # Persistent SQLAlchemy CRUD endpoints
 │   └── schemas/
 │       ├── __init__.py
 │       └── task.py      # Pydantic request/response models
@@ -52,14 +52,16 @@ Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 - `GET /` — Health check endpoint
 - `POST /tasks` — Create a new task in SQLite (`201 Created`, validated via `TaskCreate`)
 - `GET /tasks` — List tasks from SQLite with typed query parameters (`skip`, `limit`, `completed`)
-- `GET /tasks/{task_id}` — Retrieve a single task (`422` on invalid types, `404` when not found)
-- `PUT` / `PATCH /tasks/{task_id}` — Update an existing task using `TaskUpdate` and `.model_dump(exclude_unset=True)`
-- `DELETE /tasks/{task_id}` — Delete a task by ID (`404` when not found)
+- `GET /tasks/{task_id}` — Retrieve a single task from SQLite (`422` on invalid types, `404` when not found)
+- `PUT` / `PATCH /tasks/{task_id}` — Update an existing task in SQLite using `TaskUpdate` and `.model_dump(exclude_unset=True)`
+- `DELETE /tasks/{task_id}` — Delete a task from SQLite by ID (`404` when not found)
+- **SQLi Resistance:** All database operations use parameterized SQLAlchemy ORM queries, verified via Burp Repeater testing
 - **Global Exception Handler:** Logs unhandled exceptions server-side and returns a generic `500` JSON response to prevent Information Disclosure
 
 ## Roadmap & Progress
 - [x] **Week 1 (Days 1–7):** Repo & `.venv` setup, Pydantic schemas, in-memory CRUD, custom `HTTPException` & global `500` handler, and modular `app/` refactor (`routers/`, `schemas/`)
-- [x] **Day 8:** Integrated SQLite + SQLAlchemy (`database.py`, `models/task.py`) and migrated `POST`/`GET` routes to persistent storage
-- [ ] **Week 2 (Days 9–14):** Full SQLAlchemy CRUD migration, SQLi lab testing, and `pytest` suite
+- [x] **Day 8:** Integrated SQLite + SQLAlchemy (`database.py`, `models/task.py`) and migrated `POST`/`GET` routes
+- [x] **Day 9:** Completed full SQLAlchemy CRUD migration (`GET/{id}`, `PUT`/`PATCH`, `DELETE`) and verified SQLi defenses in Burp Repeater
+- [ ] **Week 2 (Days 10–14):** `pytest` test suite, database security hardening, and SQLi/XSS lab testing
 - [ ] **Week 3 (Days 15–21):** JWT authentication, RBAC/IDOR protection, and Dockerization
 - [ ] **Week 4 (Days 22–28):** Security headers, rate limiting, and GitHub Actions SAST CI
