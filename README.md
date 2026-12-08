@@ -5,6 +5,7 @@ A security-hardened REST API for task management built with Python and FastAPI a
 ## Tech Stack & Planned Security Controls
 - **Backend:** Python 3.11+ & FastAPI with modular `APIRouter` structure and strict Pydantic validation (`BaseModel`, `Field`, `response_model`)
 - **Database:** SQLite + SQLAlchemy ORM (parameterized queries to prevent SQLi)
+- **Testing:** Automated `pytest` + `TestClient` suite with an isolated test database (`dependency_overrides`) and SQLi regression checks
 - **Error Handling:** Custom `HTTPException` (`404`) and global `500` exception handler with server-side logging to prevent stack-trace leaks
 - **Authentication & Authorization:** Argon2/bcrypt password hashing, JWT tokens, and object-level ownership checks (IDOR/BOLA prevention)
 - **Hardening:** Strict CORS, security headers, login rate limiting, and non-root Docker containerization
@@ -26,11 +27,13 @@ secure-task-api/
 │   └── schemas/
 │       ├── __init__.py
 │       └── task.py      # Pydantic request/response models
+├── tests/
+│   └── test_tasks.py    # Automated CRUD, error-handling, and SQLi regression tests
 ├── requirements.txt
 └── README.md
 ```
 
-## Local Setup
+## Local Setup & Testing
 ```bash
 # 1. Clone the repository
 git clone git@github.com:chaithaya632/secure-task-api.git
@@ -45,6 +48,9 @@ pip install -r requirements.txt
 
 # 4. Run the development server
 fastapi dev app/main.py
+
+# 5. Run the automated test suite
+pytest -v
 ```
 Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 
@@ -55,13 +61,14 @@ Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 - `GET /tasks/{task_id}` — Retrieve a single task from SQLite (`422` on invalid types, `404` when not found)
 - `PUT` / `PATCH /tasks/{task_id}` — Update an existing task in SQLite using `TaskUpdate` and `.model_dump(exclude_unset=True)`
 - `DELETE /tasks/{task_id}` — Delete a task from SQLite by ID (`404` when not found)
-- **SQLi Resistance:** All database operations use parameterized SQLAlchemy ORM queries, verified via Burp Repeater testing
+- **SQLi Resistance:** All database operations use parameterized SQLAlchemy ORM queries, verified via Burp Repeater and automated `pytest` regression tests
 - **Global Exception Handler:** Logs unhandled exceptions server-side and returns a generic `500` JSON response to prevent Information Disclosure
 
 ## Roadmap & Progress
 - [x] **Week 1 (Days 1–7):** Repo & `.venv` setup, Pydantic schemas, in-memory CRUD, custom `HTTPException` & global `500` handler, and modular `app/` refactor (`routers/`, `schemas/`)
 - [x] **Day 8:** Integrated SQLite + SQLAlchemy (`database.py`, `models/task.py`) and migrated `POST`/`GET` routes
 - [x] **Day 9:** Completed full SQLAlchemy CRUD migration (`GET/{id}`, `PUT`/`PATCH`, `DELETE`) and verified SQLi defenses in Burp Repeater
-- [ ] **Week 2 (Days 10–14):** `pytest` test suite, database security hardening, and SQLi/XSS lab testing
+- [x] **Day 10:** Added automated `pytest` + `TestClient` suite (`tests/test_tasks.py`) with isolated test DB and SQLi regression tests
+- [ ] **Week 2 (Days 11–14):** Database security hardening, additional `pytest` coverage, and SQLi/XSS lab testing
 - [ ] **Week 3 (Days 15–21):** JWT authentication, RBAC/IDOR protection, and Dockerization
 - [ ] **Week 4 (Days 22–28):** Security headers, rate limiting, and GitHub Actions SAST CI

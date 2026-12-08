@@ -1,0 +1,268 @@
+"""Automated API, validation, error-handling, and SQLi regression tests for Secure Task API."""
+
+from collections.abc import Generator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.database import Base, get_db
+from app.main import app
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+    """Provide a TestClient backed by an isolated per-test SQLite database."""
+    db_path = tmp_path / "test_tasks.db"
+    test_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    TestingSessionLocal = sessionmaker(
+        autocommit=False,
+        autoflush=False,
+        bind=test_engine,
+    )
+    Base.metadata.create_all(bind=test_engine)
+
+    def override_get_db() -> Generator[Session, None, None]:
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+        test_engine.dispose()
+
+
+def _create_task(
+    client: TestClient,
+    title: str,
+    description: str | None = None,
+    completed: bool = False,
+) -> dict:
+    """Create a task via POST /tasks and assert HTTP 201."""
+    payload: dict[str, object] = {"title": title, "completed": completed}
+    if description is not None:
+        payload["description"] = description
+    response = client.post("/tasks", json=payload)
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_health_check(client: TestClient) -> None:
+    """Verify the health check endpoint returns HTTP 200 with ok status."""
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_create_task(client: TestClient) -> None:
+    """Verify creating tasks with explicit and default fields."""
+    minimal_response = client.post("/tasks", json={"title": "Write tests"})
+    assert minimal_response.status_code == 201
+    minimal = minimal_response.json()
+    assert isinstance(minimal["id"], int)
+    assert minimal["title"] == "Write tests"
+    assert minimal["description"] is None
+    assert minimal["completed"] is False
+
+    explicit = _create_task(
+        client,
+        title="Audit endpoints",
+        description="Verify Pydantic bounds",
+        completed=True,
+    )
+    assert isinstance(explicit["id"], int)
+    assert explicit["id"] != minimal["id"]
+    assert explicit["title"] == "Audit endpoints"
+    assert explicit["description"] == "Verify Pydantic bounds"
+    assert explicit["completed"] is True
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"title": ""},
+        {"title": "a" * 101},
+        {"description": "Missing required title"},
+    ],
+    ids=["empty_title", "title_too_long", "missing_title"],
+)
+def test_create_task_validation(client: TestClient, payload: dict[str, object]) -> None:
+    """Verify invalid task creation payloads fail with HTTP 422."""
+    response = client.post("/tasks", json=payload)
+    assert response.status_code == 422
+
+
+def test_list_tasks_filtering_and_pagination(client: TestClient) -> None:
+    """Verify listing tasks supports completion filtering, pagination, and bounds validation."""
+    t1 = _create_task(client, "Task 1", completed=False)
+    t2 = _create_task(client, "Task 2", completed=True)
+    t3 = _create_task(client, "Task 3", completed=False)
+    t4 = _create_task(client, "Task 4", completed=True)
+
+    all_tasks = client.get("/tasks")
+    assert all_tasks.status_code == 200
+    assert [task["id"] for task in all_tasks.json()] == [t1["id"], t2["id"], t3["id"], t4["id"]]
+
+    completed_tasks = client.get("/tasks", params={"completed": "true"})
+    assert completed_tasks.status_code == 200
+    assert [task["id"] for task in completed_tasks.json()] == [t2["id"], t4["id"]]
+
+    pending_tasks = client.get("/tasks", params={"completed": "false"})
+    assert pending_tasks.status_code == 200
+    assert [task["id"] for task in pending_tasks.json()] == [t1["id"], t3["id"]]
+
+    paged = client.get("/tasks", params={"skip": 1, "limit": 2})
+    assert paged.status_code == 200
+    assert [task["id"] for task in paged.json()] == [t2["id"], t3["id"]]
+
+    assert client.get("/tasks", params={"skip": -1}).status_code == 422
+    assert client.get("/tasks", params={"limit": 101}).status_code == 422
+
+
+def test_get_task_and_not_found(client: TestClient) -> None:
+    """Verify retrieving a task by ID and handling missing or non-integer IDs."""
+    created = _create_task(client, "Inspect logs", description="Check 500 handler")
+
+    found = client.get(f"/tasks/{created['id']}")
+    assert found.status_code == 200
+    assert found.json() == created
+
+    missing = client.get("/tasks/9999")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "Task not found"}
+
+    invalid_path = client.get("/tasks/not-an-int")
+    assert invalid_path.status_code == 422
+
+
+def test_update_task_put_and_patch(client: TestClient) -> None:
+    """Verify PUT and PATCH partial updates, null validation, and 404 handling."""
+    created = _create_task(
+        client,
+        title="Initial title",
+        description="Keep or clear me",
+        completed=False,
+    )
+    task_id = created["id"]
+
+    put_resp = client.put(
+        f"/tasks/{task_id}",
+        json={"title": "Updated via PUT", "completed": True},
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json() == {
+        "id": task_id,
+        "title": "Updated via PUT",
+        "description": "Keep or clear me",
+        "completed": True,
+    }
+
+    patch_clear_desc = client.patch(
+        f"/tasks/{task_id}",
+        json={"description": None},
+    )
+    assert patch_clear_desc.status_code == 200
+    assert patch_clear_desc.json() == {
+        "id": task_id,
+        "title": "Updated via PUT",
+        "description": None,
+        "completed": True,
+    }
+
+    patch_title = client.patch(
+        f"/tasks/{task_id}",
+        json={"title": "Updated via PATCH"},
+    )
+    assert patch_title.status_code == 200
+    assert patch_title.json() == {
+        "id": task_id,
+        "title": "Updated via PATCH",
+        "description": None,
+        "completed": True,
+    }
+
+    for method in ("put", "patch"):
+        for bad_payload in ({"title": None}, {"completed": None}):
+            bad_resp = getattr(client, method)(f"/tasks/{task_id}", json=bad_payload)
+            assert bad_resp.status_code == 422
+            assert bad_resp.json() == {"detail": "Fields 'title' and 'completed' cannot be null"}
+
+    assert client.put("/tasks/9999", json={"title": "Missing"}).status_code == 404
+    assert client.patch("/tasks/9999", json={"completed": True}).status_code == 404
+
+
+def test_delete_task(client: TestClient) -> None:
+    """Verify deleting a task returns 204 and subsequent reads/deletes return 404."""
+    created = _create_task(client, "Ephemeral task")
+    task_id = created["id"]
+
+    delete_resp = client.delete(f"/tasks/{task_id}")
+    assert delete_resp.status_code == 204
+    assert delete_resp.content == b""
+
+    assert client.get(f"/tasks/{task_id}").status_code == 404
+    assert client.delete(f"/tasks/{task_id}").status_code == 404
+
+
+def test_sqli_payloads_safely_rejected_or_stored_literally(client: TestClient) -> None:
+    """Verify SQL injection payloads fail path typing or persist safely as literal strings."""
+    assert client.get("/tasks/1' OR 1=1--").status_code == 422
+
+    baseline = _create_task(client, "Baseline safe task")
+    union_payload = "' UNION SELECT NULL--"
+    union_created = _create_task(client, union_payload)
+    assert union_created["title"] == union_payload
+
+    union_fetched = client.get(f"/tasks/{union_created['id']}")
+    assert union_fetched.status_code == 200
+    assert union_fetched.json()["title"] == union_payload
+
+    sqli_titles = [
+        "' OR 1=1--",
+        "administrator'--",
+        "'; DROP TABLE tasks;--",
+    ]
+    created_ids = [baseline["id"], union_created["id"]]
+    for payload in sqli_titles:
+        created = _create_task(client, payload)
+        assert created["title"] == payload
+        created_ids.append(created["id"])
+
+    all_tasks_resp = client.get("/tasks", params={"limit": 100})
+    assert all_tasks_resp.status_code == 200
+    all_tasks = all_tasks_resp.json()
+    assert [task["id"] for task in all_tasks] == created_ids
+    assert [task["title"] for task in all_tasks] == [
+        "Baseline safe task",
+        union_payload,
+        *sqli_titles,
+    ]
+
+
+def test_unhandled_exception_returns_generic_500() -> None:
+    """Verify unhandled exceptions return a generic 500 JSON payload without leaking details."""
+
+    def failing_get_db() -> Session:
+        raise RuntimeError("sensitive internal database secret")
+
+    app.dependency_overrides[get_db] = failing_get_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as error_client:
+            response = error_client.get("/tasks")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error"}
+    assert "sensitive internal database secret" not in response.text
