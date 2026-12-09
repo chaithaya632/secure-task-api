@@ -4,7 +4,8 @@ A security-hardened REST API for task management built with Python and FastAPI a
 
 ## Tech Stack & Planned Security Controls
 - **Backend:** Python 3.11+ & FastAPI with modular `APIRouter` structure and strict Pydantic validation (`BaseModel`, `Field`, `response_model`)
-- **Database:** SQLite + SQLAlchemy ORM (parameterized queries to prevent SQLi)
+- **Configuration:** Environment-based settings via `pydantic-settings` (`.env` excluded from Git, `.env.example` template provided)
+- **Database:** SQLite + SQLAlchemy ORM (parameterized queries and `.ilike()` search filtering to prevent SQLi)
 - **Testing:** Automated `pytest` + `TestClient` suite with an isolated test database (`dependency_overrides`) and SQLi regression checks
 - **Error Handling:** Custom `HTTPException` (`404`) and global `500` exception handler with server-side logging to prevent stack-trace leaks
 - **Authentication & Authorization:** Argon2/bcrypt password hashing, JWT tokens, and object-level ownership checks (IDOR/BOLA prevention)
@@ -17,18 +18,20 @@ secure-task-api/
 ├── app/
 │   ├── __init__.py
 │   ├── main.py          # App entry point, global error handler, router registration
+│   ├── config.py        # pydantic-settings environment configuration
 │   ├── database.py      # SQLite engine, SessionLocal, and get_db() dependency
 │   ├── models/
 │   │   ├── __init__.py
 │   │   └── task.py      # SQLAlchemy Task ORM model
 │   ├── routers/
 │   │   ├── __init__.py
-│   │   └── tasks.py     # Persistent SQLAlchemy CRUD endpoints
+│   │   └── tasks.py     # Persistent SQLAlchemy CRUD & search endpoints
 │   └── schemas/
 │       ├── __init__.py
 │       └── task.py      # Pydantic request/response models
 ├── tests/
-│   └── test_tasks.py    # Automated CRUD, error-handling, and SQLi regression tests
+│   └── test_tasks.py    # Automated CRUD, search, error-handling, and SQLi regression tests
+├── .env.example
 ├── requirements.txt
 └── README.md
 ```
@@ -43,8 +46,9 @@ cd secure-task-api
 python3 -m venv .venv
 source .venv/bin/activate
 
-# 3. Install dependencies
+# 3. Install dependencies and configure environment
 pip install -r requirements.txt
+cp .env.example .env
 
 # 4. Run the development server
 fastapi dev app/main.py
@@ -57,11 +61,11 @@ Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 ## Current Endpoints & Security Features
 - `GET /` — Health check endpoint
 - `POST /tasks` — Create a new task in SQLite (`201 Created`, validated via `TaskCreate`)
-- `GET /tasks` — List tasks from SQLite with typed query parameters (`skip`, `limit`, `completed`)
+- `GET /tasks` — List and search tasks from SQLite with typed query parameters (`skip`, `limit`, `completed`, `search`)
 - `GET /tasks/{task_id}` — Retrieve a single task from SQLite (`422` on invalid types, `404` when not found)
 - `PUT` / `PATCH /tasks/{task_id}` — Update an existing task in SQLite using `TaskUpdate` and `.model_dump(exclude_unset=True)`
 - `DELETE /tasks/{task_id}` — Delete a task from SQLite by ID (`404` when not found)
-- **SQLi Resistance:** All database operations use parameterized SQLAlchemy ORM queries, verified via Burp Repeater and automated `pytest` regression tests
+- **SQLi Resistance:** All database operations and `.ilike()` searches use parameterized SQLAlchemy ORM queries, verified via Burp Repeater and automated `pytest` regression tests
 - **Global Exception Handler:** Logs unhandled exceptions server-side and returns a generic `500` JSON response to prevent Information Disclosure
 
 ## Roadmap & Progress
@@ -69,6 +73,7 @@ Interactive Swagger UI docs are available at `http://127.0.0.1:8000/docs`.
 - [x] **Day 8:** Integrated SQLite + SQLAlchemy (`database.py`, `models/task.py`) and migrated `POST`/`GET` routes
 - [x] **Day 9:** Completed full SQLAlchemy CRUD migration (`GET/{id}`, `PUT`/`PATCH`, `DELETE`) and verified SQLi defenses in Burp Repeater
 - [x] **Day 10:** Added automated `pytest` + `TestClient` suite (`tests/test_tasks.py`) with isolated test DB and SQLi regression tests
-- [ ] **Week 2 (Days 11–14):** Database security hardening, additional `pytest` coverage, and SQLi/XSS lab testing
+- [x] **Day 11:** Externalized config with `pydantic-settings` (`app/config.py`, `.env.example`) and added parameterized `GET /tasks?search=...` with `pytest` SQLi coverage
+- [ ] **Week 2 (Days 12–14):** Blind SQLi/XSS lab testing and database security wrap-up
 - [ ] **Week 3 (Days 15–21):** JWT authentication, RBAC/IDOR protection, and Dockerization
 - [ ] **Week 4 (Days 22–28):** Security headers, rate limiting, and GitHub Actions SAST CI

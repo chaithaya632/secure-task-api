@@ -1,6 +1,7 @@
 """Task CRUD API router."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -8,6 +9,11 @@ from app.models.task import Task
 from app.schemas.task import TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
+
+
+def _escape_like(term: str) -> str:
+    """Escape SQL LIKE wildcards so search terms match literally."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _get_task_or_404(db: Session, task_id: int) -> Task:
@@ -36,12 +42,21 @@ def list_tasks(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=10, ge=1, le=100),
     completed: bool | None = None,
+    search: str | None = Query(default=None, min_length=1, max_length=100),
     db: Session = Depends(get_db),
 ) -> list[Task]:
-    """List tasks with optional completion filter and bounded pagination."""
+    """List tasks with optional filters, search, and bounded pagination."""
     query = db.query(Task)
     if completed is not None:
         query = query.filter(Task.completed == completed)
+    if search is not None:
+        pattern = f"%{_escape_like(search)}%"
+        query = query.filter(
+            or_(
+                Task.title.ilike(pattern, escape="\\"),
+                Task.description.ilike(pattern, escape="\\"),
+            )
+        )
     return query.order_by(Task.id).offset(skip).limit(limit).all()
 
 

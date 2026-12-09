@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import Settings
 from app.database import Base, get_db
 from app.main import app
 
@@ -266,3 +267,102 @@ def test_unhandled_exception_returns_generic_500() -> None:
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error"}
     assert "sensitive internal database secret" not in response.text
+
+
+def test_settings_default_and_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify Settings defaults to local SQLite and loads .env and env overrides."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert Settings().DATABASE_URL == "sqlite:///./tasks.db"
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("DATABASE_URL=sqlite:///./from_dotenv.db\n", encoding="utf-8")
+    assert Settings().DATABASE_URL == "sqlite:///./from_dotenv.db"
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./from_env.db")
+    assert Settings().DATABASE_URL == "sqlite:///./from_env.db"
+
+
+def test_list_tasks_search_filtering(client: TestClient) -> None:
+    """Verify search matches title/description case-insensitively with literal wildcards."""
+    t1 = _create_task(
+        client,
+        title="Audit JWT tokens",
+        description="Check HS256 expiry",
+        completed=False,
+    )
+    t2 = _create_task(
+        client,
+        title="Rotate API keys",
+        description="Update vault secrets",
+        completed=True,
+    )
+    t3 = _create_task(
+        client,
+        title="Fix 100% coverage",
+        description=r"Verify auth_check\flow",
+        completed=False,
+    )
+    t4 = _create_task(
+        client,
+        title="Audit RBAC rules",
+        description=None,
+        completed=True,
+    )
+
+    title_match = client.get("/tasks", params={"search": "JWT"})
+    assert title_match.status_code == 200
+    assert [task["id"] for task in title_match.json()] == [t1["id"]]
+
+    desc_match = client.get("/tasks", params={"search": "vault"})
+    assert desc_match.status_code == 200
+    assert [task["id"] for task in desc_match.json()] == [t2["id"]]
+
+    case_insensitive = client.get("/tasks", params={"search": "hs256"})
+    assert case_insensitive.status_code == 200
+    assert [task["id"] for task in case_insensitive.json()] == [t1["id"]]
+
+    combined = client.get("/tasks", params={"search": "audit", "completed": "true"})
+    assert combined.status_code == 200
+    assert [task["id"] for task in combined.json()] == [t4["id"]]
+
+    empty_match = client.get("/tasks", params={"search": "nonexistent"})
+    assert empty_match.status_code == 200
+    assert empty_match.json() == []
+
+    for literal_wildcard in ("%", "_", "\\"):
+        literal_resp = client.get("/tasks", params={"search": literal_wildcard})
+        assert literal_resp.status_code == 200
+        assert [task["id"] for task in literal_resp.json()] == [t3["id"]]
+
+    assert client.get("/tasks", params={"search": ""}).status_code == 422
+    assert client.get("/tasks", params={"search": "a" * 101}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "' OR 1=1--",
+        "' UNION SELECT NULL--",
+        "'; DROP TABLE tasks;--",
+    ],
+)
+def test_sqli_search_query_returns_empty_and_preserves_rows(
+    client: TestClient,
+    payload: str,
+) -> None:
+    """Verify SQLi payloads in search return empty results and leave rows intact."""
+    t1 = _create_task(client, "Baseline safe task", description="Standard item")
+    t2 = _create_task(client, "Review firewall rules", completed=True)
+
+    response = client.get("/tasks", params={"search": payload})
+    assert response.status_code == 200
+    assert response.json() == []
+
+    remaining = client.get("/tasks")
+    assert remaining.status_code == 200
+    assert [task["id"] for task in remaining.json()] == [t1["id"], t2["id"]]
