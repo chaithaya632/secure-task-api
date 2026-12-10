@@ -366,3 +366,97 @@ def test_sqli_search_query_returns_empty_and_preserves_rows(
     remaining = client.get("/tasks")
     assert remaining.status_code == 200
     assert [task["id"] for task in remaining.json()] == [t1["id"], t2["id"]]
+
+
+def test_list_tasks_sorting_valid_fields(client: TestClient) -> None:
+    """Verify allowlisted sort_by and order combinations, tie-breaking, and search composition."""
+    t1 = _create_task(client, title="Charlie", description="audit scope", completed=True)
+    t2 = _create_task(client, title="Alpha", description="audit scope", completed=False)
+    t3 = _create_task(client, title="Bravo", description="other work", completed=True)
+    t4 = _create_task(client, title="Alpha", description="audit tie", completed=False)
+
+    id_asc = client.get("/tasks", params={"sort_by": "id", "order": "asc"})
+    assert id_asc.status_code == 200
+    assert [task["id"] for task in id_asc.json()] == [t1["id"], t2["id"], t3["id"], t4["id"]]
+
+    id_desc = client.get("/tasks", params={"sort_by": "id", "order": "desc"})
+    assert id_desc.status_code == 200
+    assert [task["id"] for task in id_desc.json()] == [t4["id"], t3["id"], t2["id"], t1["id"]]
+
+    title_asc = client.get("/tasks", params={"sort_by": "title", "order": "asc"})
+    assert title_asc.status_code == 200
+    assert [task["id"] for task in title_asc.json()] == [t2["id"], t4["id"], t3["id"], t1["id"]]
+
+    title_desc = client.get("/tasks", params={"sort_by": "title", "order": "desc"})
+    assert title_desc.status_code == 200
+    assert [task["id"] for task in title_desc.json()] == [t1["id"], t3["id"], t2["id"], t4["id"]]
+
+    completed_asc = client.get("/tasks", params={"sort_by": "completed", "order": "asc"})
+    assert completed_asc.status_code == 200
+    assert [task["id"] for task in completed_asc.json()] == [t2["id"], t4["id"], t1["id"], t3["id"]]
+
+    completed_desc = client.get("/tasks", params={"sort_by": "completed", "order": "desc"})
+    assert completed_desc.status_code == 200
+    assert [task["id"] for task in completed_desc.json()] == [t1["id"], t3["id"], t2["id"], t4["id"]]
+
+    search_sorted = client.get(
+        "/tasks",
+        params={"search": "audit", "sort_by": "title", "order": "desc"},
+    )
+    assert search_sorted.status_code == 200
+    assert [task["id"] for task in search_sorted.json()] == [t1["id"], t2["id"], t4["id"]]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"sort_by": "id; DROP TABLE tasks--"},
+        {"sort_by": "nonexistent"},
+        {"sort_by": "1=1"},
+        {"order": "asc; DROP TABLE tasks--"},
+        {"order": "sideways"},
+    ],
+    ids=[
+        "sqli_sort_by",
+        "unknown_sort_by",
+        "boolean_sort_by",
+        "sqli_order",
+        "unknown_order",
+    ],
+)
+def test_list_tasks_invalid_sort_by_and_order_rejected(
+    client: TestClient,
+    params: dict[str, str],
+) -> None:
+    """Verify invalid or SQLi sort_by/order values return 422 and preserve rows."""
+    baseline = _create_task(client, "Preserve me")
+
+    response = client.get("/tasks", params=params)
+    assert response.status_code == 422
+
+    remaining = client.get("/tasks")
+    assert remaining.status_code == 200
+    assert [task["id"] for task in remaining.json()] == [baseline["id"]]
+
+
+def test_list_tasks_pagination_bounds_and_default_limit(client: TestClient) -> None:
+    """Verify default limit=20 pagination DoS guard and invalid bound rejections."""
+    created = [_create_task(client, f"Task {idx:02d}") for idx in range(1, 22)]
+
+    first_page = client.get("/tasks")
+    assert first_page.status_code == 200
+    first_items = first_page.json()
+    assert len(first_items) == 20
+    assert [task["id"] for task in first_items] == [task["id"] for task in created[:20]]
+
+    second_page = client.get("/tasks", params={"skip": 20})
+    assert second_page.status_code == 200
+    assert [task["id"] for task in second_page.json()] == [created[20]["id"]]
+
+    for bad_params in (
+        {"limit": 10000000},
+        {"limit": 0},
+        {"limit": 101},
+        {"skip": -1},
+    ):
+        assert client.get("/tasks", params=bad_params).status_code == 422

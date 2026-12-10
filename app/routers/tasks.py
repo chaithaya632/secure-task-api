@@ -1,7 +1,9 @@
 """Task CRUD API router."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_
+from sqlalchemy import asc, desc, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -9,6 +11,12 @@ from app.models.task import Task
 from app.schemas.task import TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
+
+ALLOWED_SORT_FIELDS = {
+    "id": Task.id,
+    "title": Task.title,
+    "completed": Task.completed,
+}
 
 
 def _escape_like(term: str) -> str:
@@ -40,12 +48,14 @@ def create_task(task: TaskCreate, db: Session = Depends(get_db)) -> Task:
 @router.get("", response_model=list[TaskResponse])
 def list_tasks(
     skip: int = Query(default=0, ge=0),
-    limit: int = Query(default=10, ge=1, le=100),
+    limit: int = Query(default=20, ge=1, le=100),
     completed: bool | None = None,
     search: str | None = Query(default=None, min_length=1, max_length=100),
+    sort_by: Literal["id", "title", "completed"] = "id",
+    order: Literal["asc", "desc"] = "asc",
     db: Session = Depends(get_db),
 ) -> list[Task]:
-    """List tasks with optional filters, search, and bounded pagination."""
+    """List tasks with optional filters, search, allowlisted sorting, and bounded pagination."""
     query = db.query(Task)
     if completed is not None:
         query = query.filter(Task.completed == completed)
@@ -57,7 +67,13 @@ def list_tasks(
                 Task.description.ilike(pattern, escape="\\"),
             )
         )
-    return query.order_by(Task.id).offset(skip).limit(limit).all()
+    sort_column = ALLOWED_SORT_FIELDS[sort_by]
+    sort_expr = asc(sort_column) if order == "asc" else desc(sort_column)
+    if sort_by == "id":
+        query = query.order_by(sort_expr)
+    else:
+        query = query.order_by(sort_expr, asc(Task.id))
+    return query.offset(skip).limit(limit).all()
 
 
 @router.get("/{task_id}", response_model=TaskResponse)
