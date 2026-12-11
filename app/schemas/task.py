@@ -1,5 +1,7 @@
 """Pydantic request and response schemas for tasks."""
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -28,3 +30,5 @@ class TaskResponse(BaseModel):
     title: str
     description: str | None
     completed: bool
+    created_at: datetime
+    updated_at: datetime

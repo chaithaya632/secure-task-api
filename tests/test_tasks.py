@@ -1,16 +1,21 @@
 """Automated API, validation, error-handling, and SQLi regression tests for Secure Task API."""
 
 from collections.abc import Generator
+from datetime import datetime
+import logging
 from pathlib import Path
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.database import Base, get_db
 from app.main import app
+from app.models.task import Task
 
 
 @pytest.fixture
@@ -44,6 +49,37 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
         test_engine.dispose()
 
 
+def _assert_task_fields(
+    data: dict[str, object],
+    *,
+    expected_id: int | None = None,
+    title: str,
+    description: str | None,
+    completed: bool,
+) -> tuple[datetime, datetime]:
+    """Assert expected task fields and valid ISO audit timestamps."""
+    assert set(data.keys()) == {
+        "id",
+        "title",
+        "description",
+        "completed",
+        "created_at",
+        "updated_at",
+    }
+    assert isinstance(data["id"], int)
+    if expected_id is not None:
+        assert data["id"] == expected_id
+    assert data["title"] == title
+    assert data["description"] == description
+    assert data["completed"] is completed
+    assert isinstance(data["created_at"], str)
+    assert isinstance(data["updated_at"], str)
+    return (
+        datetime.fromisoformat(data["created_at"]),
+        datetime.fromisoformat(data["updated_at"]),
+    )
+
+
 def _create_task(
     client: TestClient,
     title: str,
@@ -71,10 +107,12 @@ def test_create_task(client: TestClient) -> None:
     minimal_response = client.post("/tasks", json={"title": "Write tests"})
     assert minimal_response.status_code == 201
     minimal = minimal_response.json()
-    assert isinstance(minimal["id"], int)
-    assert minimal["title"] == "Write tests"
-    assert minimal["description"] is None
-    assert minimal["completed"] is False
+    _assert_task_fields(
+        minimal,
+        title="Write tests",
+        description=None,
+        completed=False,
+    )
 
     explicit = _create_task(
         client,
@@ -82,11 +120,13 @@ def test_create_task(client: TestClient) -> None:
         description="Verify Pydantic bounds",
         completed=True,
     )
-    assert isinstance(explicit["id"], int)
+    _assert_task_fields(
+        explicit,
+        title="Audit endpoints",
+        description="Verify Pydantic bounds",
+        completed=True,
+    )
     assert explicit["id"] != minimal["id"]
-    assert explicit["title"] == "Audit endpoints"
-    assert explicit["description"] == "Verify Pydantic bounds"
-    assert explicit["completed"] is True
 
 
 @pytest.mark.parametrize(
@@ -162,36 +202,39 @@ def test_update_task_put_and_patch(client: TestClient) -> None:
         json={"title": "Updated via PUT", "completed": True},
     )
     assert put_resp.status_code == 200
-    assert put_resp.json() == {
-        "id": task_id,
-        "title": "Updated via PUT",
-        "description": "Keep or clear me",
-        "completed": True,
-    }
+    _assert_task_fields(
+        put_resp.json(),
+        expected_id=task_id,
+        title="Updated via PUT",
+        description="Keep or clear me",
+        completed=True,
+    )
 
     patch_clear_desc = client.patch(
         f"/tasks/{task_id}",
         json={"description": None},
     )
     assert patch_clear_desc.status_code == 200
-    assert patch_clear_desc.json() == {
-        "id": task_id,
-        "title": "Updated via PUT",
-        "description": None,
-        "completed": True,
-    }
+    _assert_task_fields(
+        patch_clear_desc.json(),
+        expected_id=task_id,
+        title="Updated via PUT",
+        description=None,
+        completed=True,
+    )
 
     patch_title = client.patch(
         f"/tasks/{task_id}",
         json={"title": "Updated via PATCH"},
     )
     assert patch_title.status_code == 200
-    assert patch_title.json() == {
-        "id": task_id,
-        "title": "Updated via PATCH",
-        "description": None,
-        "completed": True,
-    }
+    _assert_task_fields(
+        patch_title.json(),
+        expected_id=task_id,
+        title="Updated via PATCH",
+        description=None,
+        completed=True,
+    )
 
     for method in ("put", "patch"):
         for bad_payload in ({"title": None}, {"completed": None}):
@@ -251,7 +294,7 @@ def test_sqli_payloads_safely_rejected_or_stored_literally(client: TestClient) -
     ]
 
 
-def test_unhandled_exception_returns_generic_500() -> None:
+def test_unhandled_exception_returns_generic_500(caplog: pytest.LogCaptureFixture) -> None:
     """Verify unhandled exceptions return a generic 500 JSON payload without leaking details."""
 
     def failing_get_db() -> Session:
@@ -259,14 +302,23 @@ def test_unhandled_exception_returns_generic_500() -> None:
 
     app.dependency_overrides[get_db] = failing_get_db
     try:
-        with TestClient(app, raise_server_exceptions=False) as error_client:
-            response = error_client.get("/tasks")
+        with caplog.at_level(logging.INFO, logger="app.main"):
+            with TestClient(app, raise_server_exceptions=False) as error_client:
+                response = error_client.get("/tasks")
     finally:
         app.dependency_overrides.clear()
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error"}
     assert "sensitive internal database secret" not in response.text
+    latency_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.main" and "completed" in record.getMessage()
+    ]
+    assert len(latency_logs) == 1
+    assert "GET /tasks from testclient completed 500 in " in latency_logs[0]
+    assert latency_logs[0].endswith("ms")
 
 
 def test_settings_default_and_env_override(
@@ -460,3 +512,128 @@ def test_list_tasks_pagination_bounds_and_default_limit(client: TestClient) -> N
         {"skip": -1},
     ):
         assert client.get("/tasks", params=bad_params).status_code == 422
+
+
+def test_task_audit_timestamps_and_forged_fields_ignored(client: TestClient) -> None:
+    """Verify UTC audit timestamps populate, advance on update, and ignore forged fields."""
+    forged_time = "1999-01-01T00:00:00+00:00"
+    create_resp = client.post(
+        "/tasks",
+        json={
+            "id": 9999,
+            "title": "Audit timestamps",
+            "description": "Original",
+            "completed": False,
+            "created_at": forged_time,
+            "updated_at": forged_time,
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    created_at, updated_at = _assert_task_fields(
+        created,
+        title="Audit timestamps",
+        description="Original",
+        completed=False,
+    )
+    assert created["id"] != 9999
+    assert created["created_at"] != forged_time
+    assert created["updated_at"] != forged_time
+    assert updated_at >= created_at
+
+    time.sleep(0.02)
+    patch_resp = client.patch(
+        f"/tasks/{created['id']}",
+        json={
+            "id": 8888,
+            "title": "Audit timestamps updated",
+            "created_at": forged_time,
+            "updated_at": forged_time,
+        },
+    )
+    assert patch_resp.status_code == 200
+    patched = patch_resp.json()
+    patched_created_at, patched_updated_at = _assert_task_fields(
+        patched,
+        expected_id=created["id"],
+        title="Audit timestamps updated",
+        description="Original",
+        completed=False,
+    )
+    assert patched_created_at == created_at
+    assert patched["created_at"] == created["created_at"]
+    assert patched["updated_at"] != forged_time
+    assert patched_updated_at > patched_created_at
+
+
+def test_task_model_db_constraints_enforced(tmp_path: Path) -> None:
+    """Verify SQLite enforces NOT NULL and CheckConstraints directly at the DB layer."""
+    db_path = tmp_path / "constraints.db"
+    constraint_engine = create_engine(
+        f"sqlite:///{db_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    TestingSessionLocal = sessionmaker(
+        autocommit=False,
+        autoflush=False,
+        bind=constraint_engine,
+    )
+    Base.metadata.create_all(bind=constraint_engine)
+    try:
+        with TestingSessionLocal() as session:
+            session.add(Task(title=""))
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+
+            session.add(Task(title=None))  # type: ignore[arg-type]
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+
+            session.add(Task(title="a" * 101))
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+
+            session.add(Task(title="Valid", description="b" * 501))
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+    finally:
+        constraint_engine.dispose()
+
+
+def test_request_latency_middleware_logs_requests(
+    client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify latency middleware logs method, path, client IP, status code, and ms duration."""
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        health_resp = client.get("/", params={"token": "super-secret-value"})
+        assert health_resp.status_code == 200
+
+        create_resp = client.post("/tasks", json={"title": "Check latency log"})
+        assert create_resp.status_code == 201
+
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.main" and "completed" in record.getMessage()
+    ]
+    assert len(messages) == 2
+
+    get_log = messages[0]
+    assert "GET" in get_log
+    assert "/" in get_log
+    assert "testclient" in get_log
+    assert "200" in get_log
+    assert "ms" in get_log
+    assert "super-secret-value" not in get_log
+
+    post_log = messages[1]
+    assert "POST" in post_log
+    assert "/tasks" in post_log
+    assert "testclient" in post_log
+    assert "201" in post_log
+    assert "ms" in post_log
